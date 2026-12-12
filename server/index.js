@@ -1,0 +1,573 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { getProducts, getProduct, isLivePriced, withLivePrices } from './products.js';
+import { getRates } from './rates.js';
+import {
+  initAuth, hashSecret, verifySecret, getSession, loginMember, loginOrganizer, logout,
+  revokeMember, revokeGroup, lockedFor, recordFailure, clearFailures, requireMember, requireOrganizer,
+  hasAccess, joinGroup, newJoinCode, normalizeCode, requireAccess,
+} from './auth.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+const DIST_DIR = path.join(__dirname, '..', 'dist');
+const PORT = process.env.PORT || 4646;
+
+// ---------- tiny JSON "database" ----------
+let db = { groups: [] };
+if (fs.existsSync(DATA_FILE)) {
+  try {
+    db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+  } catch {
+    console.warn('Could not read data.json, starting fresh.');
+  }
+}
+// Migrate wishlist items saved before product IDs were prefixed by source
+for (const g of db.groups) for (const m of g.members) for (const w of m.wishlist) {
+  if (w.productId && /^\d+$/.test(w.productId)) w.productId = `dj-${w.productId}`;
+}
+
+const save = () => fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2));
+initAuth(db, save);
+
+// Every group needs a join code; give one to groups created before codes existed
+const codeTaken = (code) => db.groups.some((g) => g.joinCode === code);
+let addedCodes = false;
+for (const g of db.groups) {
+  if (!g.joinCode) {
+    g.joinCode = newJoinCode(codeTaken);
+    addedCodes = true;
+  }
+}
+if (addedCodes) save();
+// Groups without an organiser yet can only be reached by someone who knows their code,
+// so show those codes to whoever runs the server
+for (const g of db.groups.filter((x) => !x.organizerHash)) {
+  console.log(`🔑 "${g.name}" has no organiser yet. Its join code is ${g.joinCode}`);
+}
+const newId = () => crypto.randomUUID().slice(0, 8);
+const clean = (s) => String(s ?? '').trim();
+
+// ---------- helpers ----------
+const sameFamily = (a, b) =>
+  a.family && b.family && a.family.toLowerCase() === b.family.toLowerCase();
+
+const shuffle = (arr) => {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+
+// ---------- the draw ----------
+// `group.assignments` maps giverId -> receiverId. It can be partial: people
+// roll their own recipient one at a time, or the organiser draws the rest.
+
+const validPair = (excludeFamily) => (g, r) => g.id !== r.id && !(excludeFamily && sameFamily(g, r));
+
+const IMPOSSIBLE =
+  'With these families it is impossible for everyone to get someone outside their own family. ' +
+  'Add more people or turn off "Do not include family".';
+
+/** Who still needs a recipient, and who hasn't been picked yet. */
+function openSlots(group) {
+  const a = group.assignments || {};
+  const taken = new Set(Object.values(a));
+  return {
+    givers: group.members.filter((m) => !a[m.id]),
+    receivers: group.members.filter((m) => !taken.has(m.id)),
+  };
+}
+
+/** Can every giver get a different valid receiver? (Kuhn's bipartite matching) */
+function canMatch(givers, receivers, valid) {
+  if (givers.length !== receivers.length) return false;
+  const owner = new Map(); // receiverId -> giver
+  const place = (g, seen) => {
+    for (const r of receivers) {
+      if (seen.has(r.id) || !valid(g, r)) continue;
+      seen.add(r.id);
+      const current = owner.get(r.id);
+      if (!current || place(current, seen)) {
+        owner.set(r.id, g);
+        return true;
+      }
+    }
+    return false;
+  };
+  return givers.every((g) => place(g, new Set()));
+}
+
+const isComplete = (g) =>
+  g.members.length >= 2 && Object.keys(g.assignments || {}).length === g.members.length;
+
+/**
+ * Fill in recipients for everyone who doesn't have one yet, keeping existing rolls.
+ * Nobody gets themselves; with excludeFamily, nobody gets their own family.
+ */
+function drawRemaining(group) {
+  if (group.members.length < 2) throw new Error('You need at least 2 people to draw names.');
+  const valid = validPair(group.excludeFamily);
+  const { givers, receivers } = openSlots(group);
+  if (!canMatch(givers, receivers, valid)) throw new Error(IMPOSSIBLE);
+
+  // Rejection sampling gives a perfectly fair random result...
+  for (let attempt = 0; attempt < 5000; attempt++) {
+    const picks = shuffle(receivers);
+    if (givers.every((g, i) => valid(g, picks[i]))) {
+      givers.forEach((g, i) => (group.assignments[g.id] = picks[i].id));
+      return;
+    }
+  }
+  // ...with randomised backtracking for tight constraints (a solution exists).
+  const used = new Set();
+  const solve = (i) => {
+    if (i === givers.length) return true;
+    for (const r of shuffle(receivers)) {
+      if (used.has(r.id) || !valid(givers[i], r)) continue;
+      used.add(r.id);
+      group.assignments[givers[i].id] = r.id;
+      if (solve(i + 1)) return true;
+      used.delete(r.id);
+      delete group.assignments[givers[i].id];
+    }
+    return false;
+  };
+  solve(0);
+}
+
+/**
+ * One person rolls their own recipient. Only picks a name that still lets
+ * everyone else who hasn't rolled get a valid match, so nobody gets stuck.
+ */
+function rollFor(group, member) {
+  if (group.members.length < 2) throw new Error('You need at least 2 people in the group to roll.');
+  const valid = validPair(group.excludeFamily);
+  const { givers, receivers } = openSlots(group);
+  const others = givers.filter((g) => g.id !== member.id);
+  for (const pick of shuffle(receivers.filter((r) => valid(member, r)))) {
+    if (canMatch(others, receivers.filter((r) => r.id !== pick.id), valid)) {
+      group.assignments[member.id] = pick.id;
+      return pick;
+    }
+  }
+  throw new Error(IMPOSSIBLE);
+}
+
+// What everyone may see about a group (who has rolled, but never who they got!)
+const publicGroup = (g) => {
+  const a = g.assignments || {};
+  return {
+    id: g.id,
+    name: g.name,
+    drawn: isComplete(g),
+    started: Object.keys(a).length > 0,
+    rolledCount: Object.keys(a).length,
+    excludeFamily: !!g.excludeFamily,
+    members: g.members.map((m) => ({
+      id: m.id,
+      name: m.name,
+      family: m.family || null,
+      wishlistCount: m.wishlist.length,
+      rolled: !!a[m.id],
+      claimed: !!m.pinHash, // has set a PIN (the PIN itself never leaves the server)
+    })),
+    hasOrganizer: !!g.organizerHash,
+    hasGroupPin: !!g.groupPinHash,
+  };
+};
+
+// The group as this browser may see it: organisers also get the join code to share
+const groupFor = (req, g, organizer = getSession(req)?.organizerOf.includes(g.id)) => ({
+  ...publicGroup(g),
+  ...(organizer ? { joinCode: g.joinCode } : {}),
+});
+
+const PIN_RULE = 'Your PIN needs at least 4 characters.';
+const GROUP_PIN_RULE = 'The group PIN needs at least 4 characters.';
+const ORGANIZER_RULE = 'The organiser password needs at least 6 characters.';
+const validPin = (s) => typeof s === 'string' && s.trim().length >= 4 && s.length <= 64;
+const validOrganizerPassword = (s) => typeof s === 'string' && s.trim().length >= 6 && s.length <= 128;
+const lockMessage = (mins) => `Too many wrong tries. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`;
+
+const makeMember = (name) => ({ id: newId(), name, family: null, wishlist: [] });
+
+// ---------- app ----------
+const app = express();
+app.use(express.json());
+
+app.param('gid', (req, res, next, gid) => {
+  req.group = db.groups.find((g) => g.id === gid);
+  if (!req.group) return res.status(404).json({ error: 'Group not found' });
+  next();
+});
+app.param('mid', (req, res, next, mid) => {
+  req.member = req.group.members.find((m) => m.id === mid);
+  if (!req.member) return res.status(404).json({ error: 'Person not found' });
+  next();
+});
+
+// Groups this browser has joined (nobody can list other people's groups)
+app.get('/api/groups', (req, res) => {
+  res.json(
+    db.groups.filter((g) => hasAccess(req, g.id)).map((g) => ({
+      id: g.id,
+      name: g.name,
+      memberCount: g.members.length,
+      drawn: isComplete(g),
+    }))
+  );
+});
+
+app.post('/api/groups', async (req, res) => {
+  const name = clean(req.body.name);
+  if (!name) return res.status(400).json({ error: 'Give your group a name' });
+  if (!validOrganizerPassword(req.body.organizerPassword)) return res.status(400).json({ error: ORGANIZER_RULE });
+  if (!validPin(req.body.groupPin)) return res.status(400).json({ error: GROUP_PIN_RULE });
+  const names = [...new Set((req.body.members || []).map(clean).filter(Boolean))];
+  const group = {
+    id: newId(),
+    name,
+    members: names.map(makeMember),
+    assignments: null,
+    excludeFamily: false,
+    organizerHash: await hashSecret(req.body.organizerPassword),
+    groupPinHash: await hashSecret(req.body.groupPin),
+    joinCode: newJoinCode(codeTaken),
+  };
+  db.groups.push(group);
+  joinGroup(req, res, group.id);
+  loginOrganizer(req, res, group.id); // the creator is the organiser (also saves)
+  res.status(201).json(groupFor(req, group, true));
+});
+
+// Join a group: the code (usually inside the invite link) plus the group PIN
+const JOIN_TRIES = 10; // wrong codes/PINs per device or network
+const GROUP_PIN_TRIES = 30; // wrong group PINs per group, from anywhere
+const JOIN_LOCK_MS = 15 * 60 * 1000;
+app.post('/api/join', async (req, res) => {
+  const ipKey = `j:${req.ip}`; // limit guessing per device/network
+  const mins = lockedFor(ipKey);
+  if (mins) return res.status(429).json({ error: lockMessage(mins) });
+  const code = normalizeCode(req.body.code);
+  const group = code && db.groups.find((g) => normalizeCode(g.joinCode) === code);
+  if (!group) {
+    const left = recordFailure(ipKey, JOIN_TRIES, JOIN_LOCK_MS);
+    return res.status(404).json({
+      error: left ? "That link or code doesn't match any group. Check it with your organiser." : lockMessage(15),
+    });
+  }
+
+  if (group.groupPinHash) {
+    const pin = req.body.pin;
+    // Asked without a PIN: tell the invite page which group it is, so it can ask for the PIN
+    if (pin == null || pin === '') {
+      return res.status(401).json({ error: 'Enter the group PIN.', needPin: true, groupName: group.name });
+    }
+    const groupKey = `gp:${group.id}`;
+    const groupMins = lockedFor(groupKey);
+    if (groupMins) return res.status(429).json({ error: lockMessage(groupMins) });
+    if (!(await verifySecret(String(pin), group.groupPinHash))) {
+      const left = Math.min(
+        recordFailure(ipKey, JOIN_TRIES, JOIN_LOCK_MS),
+        recordFailure(groupKey, GROUP_PIN_TRIES, JOIN_LOCK_MS)
+      );
+      return res.status(401).json({
+        error: left ? 'Wrong group PIN. Check it with your organiser.' : lockMessage(15),
+        needPin: true,
+        groupName: group.name,
+      });
+    }
+  }
+  // Note: a correct code/PIN does NOT clear earlier misses, otherwise someone could slip in
+  // their own group's details between guesses to reset the counter. Misses expire after 15 minutes.
+  joinGroup(req, res, group.id);
+  res.json({ id: group.id, name: group.name });
+});
+
+// Organiser: set or change the group PIN (people already in stay in)
+app.post('/api/groups/:gid/group-pin', requireOrganizer, async (req, res) => {
+  if (!validPin(req.body.pin)) return res.status(400).json({ error: GROUP_PIN_RULE });
+  req.group.groupPinHash = await hashSecret(req.body.pin);
+  clearFailures(`gp:${req.group.id}`);
+  save();
+  res.json(groupFor(req, req.group));
+});
+
+app.get('/api/groups/:gid', requireAccess, (req, res) => res.json(groupFor(req, req.group)));
+
+// Organiser: make a new join code (the old one stops working; people already in stay in)
+app.post('/api/groups/:gid/join-code', requireOrganizer, (req, res) => {
+  req.group.joinCode = newJoinCode(codeTaken);
+  save();
+  res.json(groupFor(req, req.group));
+});
+
+app.delete('/api/groups/:gid', requireOrganizer, (req, res) => {
+  db.groups = db.groups.filter((g) => g !== req.group);
+  revokeGroup(req.group.id);
+  save();
+  res.json({ ok: true });
+});
+
+// ---------- logins ----------
+// Who is this browser logged in as?
+app.get('/api/session', (req, res) => {
+  const s = getSession(req);
+  const exists = (gid) => db.groups.some((g) => g.id === gid);
+  res.json({
+    joined: (s?.joined || []).filter(exists),
+    members: Object.fromEntries(Object.entries(s?.members || {}).filter(([gid]) => exists(gid))),
+    organizerOf: (s?.organizerOf || []).filter(exists),
+  });
+});
+
+// Log in as a person. The first time, the PIN they enter becomes their PIN.
+app.post('/api/groups/:gid/members/:mid/login', requireAccess, async (req, res) => {
+  const key = `m:${req.group.id}:${req.member.id}`;
+  const mins = lockedFor(key);
+  if (mins) return res.status(429).json({ error: lockMessage(mins) });
+  const pin = req.body.pin;
+
+  if (!req.member.pinHash) {
+    if (!validPin(pin)) return res.status(400).json({ error: PIN_RULE });
+    const hash = await hashSecret(pin);
+    if (!req.member.pinHash) {
+      // still unclaimed after hashing (nobody beat us to it)
+      req.member.pinHash = hash;
+      loginMember(req, res, req.group.id, req.member.id);
+      return res.json({ ok: true, created: true });
+    }
+  }
+  if (typeof pin === 'string' && (await verifySecret(pin, req.member.pinHash))) {
+    clearFailures(key);
+    loginMember(req, res, req.group.id, req.member.id);
+    return res.json({ ok: true });
+  }
+  const left = recordFailure(key);
+  res.status(401).json({
+    error: left ? `Wrong PIN. ${left} ${left === 1 ? 'try' : 'tries'} left.` : lockMessage(5),
+  });
+});
+
+// Log in as organiser. Groups made before passwords existed set theirs on first login.
+app.post('/api/groups/:gid/organizer/login', requireAccess, async (req, res) => {
+  const key = `o:${req.group.id}`;
+  const mins = lockedFor(key);
+  if (mins) return res.status(429).json({ error: lockMessage(mins) });
+  const password = req.body.password;
+
+  if (!req.group.organizerHash) {
+    if (!validOrganizerPassword(password)) return res.status(400).json({ error: ORGANIZER_RULE });
+    req.group.organizerHash = await hashSecret(password);
+    loginOrganizer(req, res, req.group.id);
+    return res.json({ ok: true, created: true });
+  }
+  if (typeof password === 'string' && (await verifySecret(password, req.group.organizerHash))) {
+    clearFailures(key);
+    loginOrganizer(req, res, req.group.id);
+    return res.json({ ok: true });
+  }
+  const left = recordFailure(key);
+  res.status(401).json({ error: left ? `Wrong password. ${left} ${left === 1 ? 'try' : 'tries'} left.` : lockMessage(5) });
+});
+
+// role: 'member' (sign the person out, stay in the group), 'organizer', or 'leave' (forget the group)
+app.post('/api/logout', (req, res) => {
+  const role = ['member', 'organizer', 'leave'].includes(req.body.role) ? req.body.role : 'leave';
+  logout(req, res, req.body.groupId, role);
+  res.json({ ok: true });
+});
+
+// Organiser: clear someone's PIN (e.g. they forgot it) so they can set a new one
+app.post('/api/groups/:gid/members/:mid/reset-pin', requireOrganizer, (req, res) => {
+  delete req.member.pinHash;
+  revokeMember(req.group.id, req.member.id);
+  clearFailures(`m:${req.group.id}:${req.member.id}`);
+  save();
+  res.json(groupFor(req, req.group));
+});
+
+// Members
+app.post('/api/groups/:gid/members', requireOrganizer, (req, res) => {
+  const name = clean(req.body.name);
+  if (!name) return res.status(400).json({ error: 'Enter a name' });
+  if (req.group.members.some((m) => m.name.toLowerCase() === name.toLowerCase())) {
+    return res.status(400).json({ error: `${name} is already in the group` });
+  }
+  req.group.members.push(makeMember(name));
+  req.group.assignments = null; // group changed -> old draw no longer valid
+  save();
+  res.status(201).json(groupFor(req, req.group));
+});
+
+app.delete('/api/groups/:gid/members/:mid', requireOrganizer, (req, res) => {
+  req.group.members = req.group.members.filter((m) => m !== req.member);
+  req.group.assignments = null;
+  revokeMember(req.group.id, req.member.id);
+  save();
+  res.json(groupFor(req, req.group));
+});
+
+app.get('/api/groups/:gid/members/:mid', requireMember, (req, res) => {
+  const { id, name, family, wishlist } = req.member;
+  res.json({ id, name, family, wishlist: withLivePrices(wishlist) });
+});
+
+// Families can't change mid-draw when they affect who can get whom
+const FAMILIES_LOCKED =
+  'Families are locked because people have started rolling with "Do not include family" on. Reset the draw to change them.';
+const familiesLocked = (g) => g.excludeFamily && Object.keys(g.assignments || {}).length > 0;
+
+// Families: set a family name on a set of members
+app.post('/api/groups/:gid/families', requireOrganizer, (req, res) => {
+  if (familiesLocked(req.group)) return res.status(400).json({ error: FAMILIES_LOCKED });
+  const family = clean(req.body.name);
+  if (!family) return res.status(400).json({ error: 'Enter a family name' });
+  const ids = new Set(req.body.memberIds || []);
+  for (const m of req.group.members) {
+    if (ids.has(m.id)) m.family = family;
+    else if (m.family && m.family.toLowerCase() === family.toLowerCase()) m.family = null;
+  }
+  save();
+  res.json(groupFor(req, req.group));
+});
+
+app.delete('/api/groups/:gid/families/:family', requireOrganizer, (req, res) => {
+  if (familiesLocked(req.group)) return res.status(400).json({ error: FAMILIES_LOCKED });
+  const family = req.params.family.toLowerCase();
+  for (const m of req.group.members) {
+    if (m.family && m.family.toLowerCase() === family) m.family = null;
+  }
+  save();
+  res.json(groupFor(req, req.group));
+});
+
+// Product catalog
+const PRODUCTS_DOWN = "Couldn't reach the gift catalog right now. Check your internet connection and try again.";
+
+app.get('/api/products', async (req, res) => {
+  try {
+    res.json(await getProducts());
+  } catch (err) {
+    console.error('Product fetch failed:', err.message);
+    res.status(502).json({ error: PRODUCTS_DOWN });
+  }
+});
+
+// Exchange rates for showing prices in other currencies
+app.get('/api/rates', async (req, res) => {
+  try {
+    res.json(await getRates());
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// Wishlist: picked from the product catalog. We store a snapshot of the
+// product so wishlists still show even if the catalog is unreachable later.
+app.post('/api/groups/:gid/members/:mid/wishlist', requireMember, async (req, res) => {
+  let product;
+  try {
+    product = await getProduct(req.body.productId);
+  } catch {
+    return res.status(502).json({ error: PRODUCTS_DOWN });
+  }
+  if (!product) return res.status(400).json({ error: 'Pick a product from the catalog' });
+  if (req.member.wishlist.some((w) => w.productId === product.id)) {
+    return res.status(400).json({ error: `${product.name} is already on your wishlist` });
+  }
+  const { id: productId, name, price, currency, image, category, brand, link } = product;
+  req.member.wishlist.push({
+    id: newId(), productId, name, currency, image, category, brand, link,
+    // Amazon doesn't allow storing prices for long, so those are looked up live instead
+    price: isLivePriced(productId) ? null : price,
+  });
+  save();
+  res.status(201).json(withLivePrices(req.member.wishlist));
+});
+
+app.delete('/api/groups/:gid/members/:mid/wishlist/:wid', requireMember, (req, res) => {
+  req.member.wishlist = req.member.wishlist.filter((w) => w.id !== req.params.wid);
+  save();
+  res.json(withLivePrices(req.member.wishlist));
+});
+
+// Draw settings: "Do not include family" is fixed once anyone has rolled
+app.put('/api/groups/:gid/settings', requireOrganizer, (req, res) => {
+  const started = Object.keys(req.group.assignments || {}).length > 0;
+  if (started) {
+    return res.status(400).json({ error: 'The rules are locked once people start rolling. Reset the draw to change them.' });
+  }
+  req.group.excludeFamily = !!req.body.excludeFamily;
+  save();
+  res.json(groupFor(req, req.group));
+});
+
+// Organiser draws names for everyone who hasn't rolled yet (keeps existing rolls)
+app.post('/api/groups/:gid/draw', requireOrganizer, (req, res) => {
+  try {
+    const g = req.group;
+    if (!Object.keys(g.assignments || {}).length && 'excludeFamily' in req.body) {
+      g.excludeFamily = !!req.body.excludeFamily;
+    }
+    g.assignments ||= {};
+    drawRemaining(g);
+    save();
+    res.json(groupFor(req, g));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/groups/:gid/draw', requireOrganizer, (req, res) => {
+  req.group.assignments = null;
+  save();
+  res.json(groupFor(req, req.group));
+});
+
+// A person rolls their own recipient
+app.post('/api/groups/:gid/members/:mid/roll', requireMember, (req, res) => {
+  const g = req.group;
+  g.assignments ||= {};
+  if (g.assignments[req.member.id]) {
+    return res.status(409).json({ error: "You've already rolled! Tap reveal to see who you got." });
+  }
+  try {
+    const r = rollFor(g, req.member);
+    save();
+    res.json({ id: r.id, name: r.name, wishlist: withLivePrices(r.wishlist) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Who am I buying for?
+app.get('/api/groups/:gid/members/:mid/recipient', requireMember, (req, res) => {
+  const a = req.group.assignments || {};
+  if (!a[req.member.id]) return res.status(400).json({ error: "You haven't rolled for your Secret Santa yet" });
+  const r = req.group.members.find((m) => m.id === a[req.member.id]);
+  if (!r) return res.status(404).json({ error: 'Recipient not found, try redrawing' });
+  res.json({ id: r.id, name: r.name, wishlist: withLivePrices(r.wishlist) });
+});
+
+// Serve the built React app in production
+if (fs.existsSync(DIST_DIR)) {
+  app.use(express.static(DIST_DIR));
+  app.get(/^(?!\/api).*/, (req, res) => res.sendFile(path.join(DIST_DIR, 'index.html')));
+}
+
+app.listen(PORT, (err) => {
+  if (err) {
+    console.error(`❌ Could not start on port ${PORT}: ${err.message}`);
+    process.exit(1);
+  }
+  console.log(`🎅 Secret Santa server on http://localhost:${PORT}`);
+  // Warm the product cache so the first visitor doesn't wait
+  getProducts().catch((e) => console.warn('Could not preload products:', e.message));
+});

@@ -1,0 +1,6 @@
+node_modules
+dist
+server/data.json
+server/product-cache.json
+server/rates-cache.json
+.env
