@@ -41,8 +41,13 @@ live site stores its data in a free external **Postgres** database. Locally noth
    [this link](https://render.com/deploy?repo=https://github.com/wingsoflancer/secretsanta).
 3. When the deploy finishes, open the `https://…onrender.com` address Render shows. The first visit after the site
    has been idle takes about a minute while the free server wakes up.
-4. *(Optional)* **Copy your local groups to the live site:** run `npm run db:import` and paste the same connection
-   string when asked. Logins aren't copied, so everyone logs in again. Add `-- --replace` to overwrite groups already there.
+4. *(Optional)* **Copy your local groups to the live site:** run `npm run db:import`. It uses `DATABASE_URL` from
+   `.env.local` (written by `neon init`, see below) or asks you to paste the connection string. Logins aren't copied,
+   so everyone logs in again. Add `-- --replace` to overwrite groups already there.
+
+**Linked with the Neon CLI?** `neon init` saves the connection details in `.env.local` (git-ignored) and the project
+link in `.neon`. The app itself only reads `.env`, so local development keeps using `server/data.json` and never
+touches the live database.
 
 Notes:
 - Every push to `main` redeploys automatically.
