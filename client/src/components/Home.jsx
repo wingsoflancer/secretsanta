@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { go } from '../router.js';
 import { useSession } from '../session.jsx';
 import JoinForm from './JoinForm.jsx';
+import { useCurrency, CurrencySelect, formatMoney, GIFT_BUDGET } from '../currency.jsx';
 
 export default function Home() {
   const { refresh } = useSession();
@@ -12,6 +13,8 @@ export default function Home() {
   const [names, setNames] = useState([]);
   const [organizerPassword, setOrganizerPassword] = useState('');
   const [organizerPassword2, setOrganizerPassword2] = useState('');
+  const { personalCurrency } = useCurrency();
+  const [groupCurrency, setGroupCurrency] = useState(null); // null until changed = organiser's own currency
   const [groupPin, setGroupPin] = useState('');
   const [groupPin2, setGroupPin2] = useState('');
   const [error, setError] = useState('');
@@ -42,7 +45,13 @@ export default function Home() {
     try {
       // include a name still sitting in the input box
       const all = nameInput.trim() ? [...names, nameInput.trim()] : names;
-      const g = await api.post('/groups', { name: groupName, members: all, organizerPassword, groupPin });
+      const g = await api.post('/groups', {
+        name: groupName,
+        members: all,
+        organizerPassword,
+        groupPin,
+        currency: groupCurrency || personalCurrency,
+      });
       await refresh(); // you're now logged in as this group's organiser
       go(`/g/${g.id}`);
     } catch (err) {
@@ -132,6 +141,15 @@ export default function Home() {
               ))}
             </ul>
           )}
+
+          <label className="currency-select-field">
+            💱 Group currency
+            <CurrencySelect value={groupCurrency || personalCurrency} onChange={(c) => c && setGroupCurrency(c)} />
+            <small className="muted" style={{ fontWeight: 400 }}>
+              Everyone in the group sees prices in this currency, and gifts must be under{' '}
+              {formatMoney(GIFT_BUDGET, groupCurrency || personalCurrency, { whole: true })}. You can change it later.
+            </small>
+          </label>
 
           <fieldset className="organizer-fields">
             <legend>🔑 Organiser password</legend>

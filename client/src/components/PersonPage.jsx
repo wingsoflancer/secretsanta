@@ -5,7 +5,7 @@ import { useSession } from '../session.jsx';
 import NameSpinner from './NameSpinner.jsx';
 import SecretForm from './SecretForm.jsx';
 import ProductPicker from './ProductPicker.jsx';
-import { useCurrency, formatMoney, GIFT_BUDGET } from '../currency.jsx';
+import { useCurrency, useGroupCurrency, formatMoney, GIFT_BUDGET } from '../currency.jsx';
 
 const isAmazon = (w) => String(w.productId || '').startsWith('amz-');
 
@@ -81,6 +81,8 @@ export default function PersonPage({ gid, mid }) {
   const [me, setMe] = useState(null);
   const [error, setError] = useState('');
   const [showPicker, setShowPicker] = useState(false);
+  const [skipOwnFamily, setSkipOwnFamily] = useState(false);
+  useGroupCurrency(group?.currency); // prices and budget in the group's currency, if the organiser set one
   const [recipient, setRecipient] = useState(null);
   const [revealState, setRevealState] = useState('hidden'); // hidden | spinning | shown
 
@@ -99,6 +101,20 @@ export default function PersonPage({ gid, mid }) {
     }
     api.get(`/groups/${gid}/members/${mid}`).then(setMe).catch((e) => setError(e.message));
   }, [gid, mid, loggedIn]);
+
+  // Once rolled, your recipient is saved: show it straight away every time you open the page
+  // (the spinning animation only plays at the moment you roll)
+  const alreadyRolled = !!group?.members.find((m) => m.id === mid)?.rolled;
+  useEffect(() => {
+    if (!loggedIn || !alreadyRolled || revealState !== 'hidden') return;
+    api
+      .get(`/groups/${gid}/members/${mid}/recipient`)
+      .then((r) => {
+        setRecipient(r);
+        setRevealState('shown');
+      })
+      .catch((e) => setError(e.message));
+  }, [gid, mid, loggedIn, alreadyRolled, revealState]);
 
   const logOut = async () => {
     await session.logout(gid);
@@ -126,7 +142,7 @@ export default function PersonPage({ gid, mid }) {
     try {
       // Let the dice tumble for a moment while the server picks
       const [r] = await Promise.all([
-        api.post(`/groups/${gid}/members/${mid}/roll`),
+        api.post(`/groups/${gid}/members/${mid}/roll`, { skipOwnFamily: skipOwnFamily && !!me.family }),
         new Promise((done) => setTimeout(done, 900)),
       ]);
       setRecipient(r);
@@ -135,16 +151,6 @@ export default function PersonPage({ gid, mid }) {
     } catch (err) {
       setError(err.message);
       setRevealState('hidden');
-    }
-  };
-
-  const reveal = async () => {
-    setError('');
-    try {
-      setRecipient(await api.get(`/groups/${gid}/members/${mid}/recipient`));
-      setRevealState('spinning');
-    } catch (err) {
-      setError(err.message);
     }
   };
 
@@ -207,7 +213,94 @@ export default function PersonPage({ gid, mid }) {
 
       {error && <p className="error banner">{error}</p>}
 
-      <div className="grid-2">
+      <div className="person-stack">
+        {/* My recipient (first, above my wishlist) */}
+        <div className="card recipient-card">
+          <h2>🎅 Your Secret Santa recipient</h2>
+
+          {group.members.length < 2 && (
+            <div className="waiting">
+              <div className="big-emoji">⏳</div>
+              <p>There need to be at least 2 people in the group before anyone can roll.</p>
+            </div>
+          )}
+
+          {group.members.length >= 2 && !myRolled && revealState === 'hidden' && (
+            <div className="waiting">
+              <div className="big-emoji dice-idle">🎲</div>
+              <p>Roll the dice to find out who you're buying for!</p>
+
+              {/* "Do not include family", for this person's own roll */}
+              <label className={`toggle family-choice ${group.excludeFamily || !me.family ? 'locked' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={group.excludeFamily || (skipOwnFamily && !!me.family)}
+                  disabled={group.excludeFamily || !me.family}
+                  onChange={(e) => setSkipOwnFamily(e.target.checked)}
+                />
+                <span className="toggle-track"><span className="toggle-thumb" /></span>
+                <span>
+                  <strong>Don't give me anyone from my family</strong>
+                  <br />
+                  <small className="muted">
+                    {group.excludeFamily
+                      ? 'The organiser has turned this on for everyone.'
+                      : me.family
+                        ? `You won't get anyone from ${me.family}.`
+                        : "You're not in a family in this group, so this doesn't apply to you."}
+                  </small>
+                </span>
+              </label>
+
+              <button className="btn btn-red btn-big" onClick={roll}>
+                🎲 Roll for my Secret Santa
+              </button>
+              <p className="small muted">You only get one roll, so make sure nobody is peeking!</p>
+            </div>
+          )}
+
+          {revealState === 'rolling' && (
+            <div className="waiting">
+              <div className="dice-rolling" aria-label="Rolling">
+                <span>🎲</span>
+                <span>🎲</span>
+              </div>
+              <p>Rolling…</p>
+            </div>
+          )}
+
+          {myRolled && revealState === 'hidden' && (
+            <div className="waiting">
+              <div className="big-emoji present-wobble">🎁</div>
+              <p>Loading who you're buying for…</p>
+            </div>
+          )}
+
+          {revealState === 'spinning' && recipient && (
+            <NameSpinner
+              names={group.members.filter((m) => m.id !== mid).map((m) => m.name)}
+              final={recipient.name}
+              onDone={() => setTimeout(() => setRevealState('shown'), 600)}
+            />
+          )}
+
+          {revealState === 'shown' && recipient && (
+            <>
+              <p className="recipient-intro">You're buying a gift for…</p>
+              <div className="recipient-name">{recipient.name}</div>
+              <p className="small muted center">🔒 Saved. This is your Secret Santa for good, and nobody else has {recipient.name}.</p>
+              <h3>{recipient.name}'s wishlist</h3>
+              <Wishlist
+                items={recipient.wishlist}
+                emptyText={`${recipient.name} hasn't added anything yet. Check back later!`}
+              />
+              <button className="btn btn-ghost small-btn" onClick={refreshRecipient}>
+                ↻ Refresh {recipient.name}'s wishlist
+              </button>
+            </>
+          )}
+        </div>
+
         {/* My wishlist */}
         <div className="card">
           <h2>📜 My wishlist</h2>
@@ -229,80 +322,6 @@ export default function PersonPage({ gid, mid }) {
               chosenIds={new Set(me.wishlist.map((w) => w.productId).filter(Boolean))}
               onPick={addWish}
             />
-          )}
-        </div>
-
-        {/* My recipient */}
-        <div className="card recipient-card">
-          <h2>🎅 Your Secret Santa recipient</h2>
-
-          {group.members.length < 2 && (
-            <div className="waiting">
-              <div className="big-emoji">⏳</div>
-              <p>There need to be at least 2 people in the group before anyone can roll.</p>
-            </div>
-          )}
-
-          {group.members.length >= 2 && !myRolled && revealState === 'hidden' && (
-            <div className="waiting">
-              <div className="big-emoji dice-idle">🎲</div>
-              <p>
-                Roll the dice to find out who you're buying for!
-                {group.excludeFamily && <><br /><small className="muted">You won't get anyone from your own family.</small></>}
-              </p>
-              <button className="btn btn-red btn-big" onClick={roll}>
-                🎲 Roll for my Secret Santa
-              </button>
-              <p className="small muted">You only get one roll, so make sure nobody is peeking!</p>
-            </div>
-          )}
-
-          {revealState === 'rolling' && (
-            <div className="waiting">
-              <div className="dice-rolling" aria-label="Rolling">
-                <span>🎲</span>
-                <span>🎲</span>
-              </div>
-              <p>Rolling…</p>
-            </div>
-          )}
-
-          {myRolled && revealState === 'hidden' && (
-            <div className="waiting">
-              <div className="big-emoji present-wobble">🎁</div>
-              <p>Make sure nobody is looking over your shoulder…</p>
-              <button className="btn btn-red btn-big" onClick={reveal}>
-                Reveal who I'm buying for
-              </button>
-            </div>
-          )}
-
-          {revealState === 'spinning' && recipient && (
-            <NameSpinner
-              names={group.members.filter((m) => m.id !== mid).map((m) => m.name)}
-              final={recipient.name}
-              onDone={() => setTimeout(() => setRevealState('shown'), 600)}
-            />
-          )}
-
-          {revealState === 'shown' && recipient && (
-            <>
-              <p className="recipient-intro">You're buying a gift for…</p>
-              <div className="recipient-name">{recipient.name}</div>
-              <h3>{recipient.name}'s wishlist</h3>
-              <Wishlist
-                items={recipient.wishlist}
-                emptyText={`${recipient.name} hasn't added anything yet. Check back later!`}
-              />
-              <div className="row between">
-                <button className="btn btn-ghost small-btn" onClick={refreshRecipient}>
-                  ↻ Refresh wishlist
-                </button>
-                <button className="btn btn-ghost small-btn" onClick={() => setRevealState('hidden')}>
-                  🙈 Hide
-                </button>
-              </div>
-            </>
           )}
         </div>
       </div>
