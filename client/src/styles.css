@@ -331,6 +331,27 @@ input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px r
 @media (max-width: 640px) { .organizer-status { justify-items: start; text-align: left; } }
 .danger-zone { display: flex; justify-content: center; flex-wrap: wrap; gap: 0.6rem; }
 
+/* ---------- organiser's draw check ---------- */
+.draw-check { margin-top: 1.5rem; }
+.check-login { max-width: 420px; }
+.check-summary {
+  font-weight: 800; padding: 0.8rem 1rem; border-radius: 12px; margin: 0.4rem 0 0.8rem;
+}
+.check-summary.good { background: #e6f4ea; color: var(--green-dark); border: 2px solid #b9e0c5; }
+.check-summary.bad { background: #fde8e8; color: var(--red-dark); border: 2px solid #f5c2c2; }
+.check-list { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: 0.5rem; }
+.check-list li { display: flex; gap: 0.7rem; align-items: flex-start; padding: 0.5rem 0.7rem; border-radius: 10px; background: #fff; border: 2px solid #efe4d2; }
+.check-list li.bad { border-color: #f5c2c2; background: #fff6f6; }
+.check-icon { font-size: 1.2rem; line-height: 1.4; }
+.code-table-wrap { overflow-x: auto; }
+.code-table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; }
+.code-table th, .code-table td { padding: 0.5rem 0.6rem; text-align: left; border-bottom: 1px solid #efe4d2; font-size: 0.92rem; }
+.code-table th { background: #fff4d6; font-weight: 800; }
+.code-table tr.bad td { background: #fff6f6; }
+.code-table td:nth-child(2) { color: var(--muted); width: 1.5rem; }
+.row-problem { color: var(--red); font-weight: 700; font-size: 0.82rem; }
+.check-actions { flex-wrap: wrap; margin: 1rem 0 0.3rem; }
+
 /* ---------- invites ---------- */
 a.btn { display: inline-block; text-decoration: none; }
 .invite-box { margin-bottom: 1.5rem; }
@@ -405,6 +426,18 @@ a.btn { display: inline-block; text-decoration: none; }
 .wish-price + .icon-btn { margin-left: 0; }
 .wish-total { text-align: right; margin: 0.2rem 0 0; }
 .picker-toggle { margin-top: 1rem; }
+.wish-actions { flex-wrap: wrap; margin-bottom: 0; }
+.wish-actions .picker-toggle { margin-top: 0.8rem; }
+.custom-item-form {
+  margin-top: 1rem; padding: 1rem 1.1rem 0.9rem; border: 2px dashed #e5d9c7; border-radius: 14px;
+  background: #fffdf8; animation: pop 0.25s ease;
+}
+.custom-item-form h3 { margin: 0 0 0.6rem; }
+.custom-item-form label { margin-bottom: 0.7rem; }
+.custom-item-form input[type='url'] {
+  width: 100%; margin-top: 0.35rem; padding: 0.7rem 0.9rem; font: inherit;
+  border: 2px solid #e5d9c7; border-radius: 12px; background: #fff;
+}
 
 /* ---------- product picker ---------- */
 .picker {

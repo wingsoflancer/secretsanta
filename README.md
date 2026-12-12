@@ -11,9 +11,17 @@ A festive Secret Santa app built with **Node (Express)** and **React (Vite)**.
     if someone still to roll would be left with nobody outside their family.
   - Members can also tick **"Don't give me anyone from my family"** on their own page, just for their own roll.
   - Families can be edited at any time too, unless the change would leave someone still to roll stuck.
+  - **🔍 Check the draw (organiser only, needs the organiser password every time):** checks that nobody has
+    themselves, nobody has two Santas, and the family rule / personal choices were followed, **without showing real
+    names**. Everyone appears under a festive code name (❄️ Snowflake, 🦌 Dasher…) that's reshuffled on every check,
+    so each code name should appear once on each side of the table. If something's wrong, **Re-roll the affected
+    people** clears just those matches (still without naming anyone) so they can roll again. Rolls made before this
+    feature existed can't be checked against the family rule (the app didn't record which rules applied then).
   - **Organiser draw**: the organiser can draw names for everyone, or just for the people who haven't rolled yet.
 - **🎅 Who are you?**: everyone taps their own gift tag to open their page.
 - **📜 Wishlist**: pick from ~3,000 real products pulled live from 14 free, key-less APIs, including a 🌈 Sensory Toys department (fidget, squishy & tactile, visual & light, calming, movement, sound): [DummyJSON](https://dummyjson.com), [Fake Store](https://fakestoreapi.com), [Makeup API](https://makeup-api.herokuapp.com), [Open Library](https://openlibrary.org), [Wikidata](https://www.wikidata.org), [Open Products Facts](https://openproductsfacts.org), [Open Food Facts](https://openfoodfacts.org), [Open Beauty Facts](https://openbeautyfacts.org), [iTunes](https://performance-partners.apple.com/search-api) albums & movies, [Steam](https://store.steampowered.com) & [CheapShark](https://www.cheapshark.com) games, [Scryfall](https://scryfall.com) collectible cards, and [Wikipedia](https://en.wikipedia.org) (sensory toys). Browse by department/category, search, or filter by price. Needs an internet connection; the catalog is cached for 6 hours in `server/product-cache.json`. Sources are configured in `server/products.js`.
+  - **✍️ Add your own item**: anything that isn't in the catalog, with a name, an optional link (web addresses only)
+    and an optional price in the group's currency. Your Secret Santa sees it like any other wishlist item.
 - **See your recipient**: reveal who you're buying for and view their wishlist.
 - **💱 Group currency (set by the organiser)**: each group can have its own currency, chosen when it's created and
   changeable on the group page. Everyone in that group sees prices, wishlist totals and the gift budget

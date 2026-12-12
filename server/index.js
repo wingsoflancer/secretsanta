@@ -162,6 +162,154 @@ function rollFor(group, member, skipOwnFamily = false) {
 }
 
 /**
+ * Remember which rules applied when a match was made, so the organiser's draw check can tell
+ * "rolled before the family rule was turned on" apart from a real problem.
+ */
+function recordRules(group, giverIds, { by, ownChoice = false }) {
+  group.assignmentMeta ||= {};
+  for (const id of giverIds) {
+    group.assignmentMeta[id] = { at: Date.now(), by, groupRule: !!group.excludeFamily, ownChoice: !!ownChoice };
+  }
+}
+
+function clearAssignments(group) {
+  group.assignments = null;
+  group.assignmentMeta = {};
+}
+
+// ---------- organiser's draw check (never shows real names) ----------
+const CODE_NAMES = [
+  '❄️ Snowflake', '🍪 Gingerbread', '🌿 Mistletoe', '✨ Tinsel', '🦌 Reindeer', '🍃 Holly', '🍭 Candy Cane',
+  '🔔 Sleigh Bell', '⛄ Snowman', '🥜 Nutcracker', '🌲 Pinecone', '🧊 Icicle', '🥛 Eggnog', '☕ Cocoa',
+  '🌬️ Frosty', '🎶 Jingle', '⭐ Twinkle', '🌟 Starlight', '🌲 Evergreen', '🌰 Chestnut', '🍒 Cranberry',
+  '🍬 Peppermint', '🍑 Sugarplum', '💐 Wreath', '🧦 Stocking', '🏮 Lantern', '🎄 Ornament', '🌺 Poinsettia',
+  '🪵 Yule Log', '🔮 Snow Globe', '🧤 Mitten', '🧣 Scarf', '🏠 Igloo', '🐧 Penguin', '🐻‍❄️ Polar Bear',
+  '🐦 Robin', '🍮 Plum Pudding', '☁️ Marshmallow', '🍯 Toffee', '🍫 Fudge', '🍂 Cinnamon', '🌰 Nutmeg',
+  '☄️ Comet', '💘 Cupid', '💨 Dasher', '💃 Dancer', '🦄 Prancer', '🦊 Vixen', '⚡ Blitzen', '🌌 Aurora',
+  '💫 Sparkle', '🎀 Ribbon', '🔴 Bauble', '🎵 Carol', '👼 Angel', '🧝 Elf', '🍬 Gumdrop', '🌨️ Flurry',
+  '🌪️ Blizzard', '🕯️ Candle', '🦉 Snowy Owl', '🎁 Parcel', '🛷 Sledge', '🥧 Mince Pie',
+];
+
+/** Fresh random code names for this check only (nobody can tell who is who). */
+function codeNamesFor(members) {
+  const words = shuffle(CODE_NAMES);
+  return new Map(
+    shuffle(members).map((m, i) => [m.id, words[i % words.length] + (i >= words.length ? ` ${Math.floor(i / words.length) + 1}` : '')])
+  );
+}
+
+/**
+ * Check a group's matches without revealing anyone. Returns check results, a table of
+ * code names, and (server-side only) the ids of givers whose match has a real problem.
+ */
+function checkDraw(group) {
+  const a = group.assignments || {};
+  const meta = group.assignmentMeta || {};
+  const byId = new Map(group.members.map((m) => [m.id, m]));
+  const code = codeNamesFor(group.members);
+  const entries = Object.entries(a);
+
+  // How many Santas each person has
+  const santasFor = new Map();
+  for (const [, r] of entries) santasFor.set(r, (santasFor.get(r) || 0) + 1);
+
+  // Every problem a match has (one match can have several, e.g. a duplicate AND inside a family)
+  const problems = new Map(); // giverId -> [reasons], most serious first
+  for (const [giver, receiver] of entries) {
+    const gm = byId.get(giver);
+    const rm = byId.get(receiver);
+    const m = meta[giver];
+    const reasons = [];
+    if (!gm || !rm) reasons.push('unknown');
+    else {
+      if (giver === receiver) reasons.push('self');
+      if (santasFor.get(receiver) > 1) reasons.push('duplicate');
+      if (giver !== receiver && sameFamily(gm, rm)) {
+        if (m?.groupRule) reasons.push('family');
+        else if (m?.ownChoice) reasons.push('choice');
+      }
+    }
+    if (reasons.length) problems.set(giver, reasons);
+  }
+
+  const rolled = entries.length;
+  const total = group.members.length;
+  const count = (reason) => [...problems.values()].filter((rs) => rs.includes(reason)).length;
+  const sharedRecipients = [...santasFor.values()].filter((n) => n > 1).length;
+  const withoutRecord = entries.filter(([giver]) => !meta[giver]).length;
+  const beforeRule = group.excludeFamily
+    ? entries.filter(([giver]) => meta[giver] && !meta[giver].groupRule && !meta[giver].ownChoice).length
+    : 0;
+  const choices = entries.filter(([giver]) => meta[giver]?.ownChoice);
+  const notGiven = group.members.filter((mem) => !santasFor.has(mem.id)).length;
+
+  const checks = [
+    {
+      key: 'rolled',
+      ok: rolled === total && total >= 2,
+      label: 'Everyone has rolled',
+      detail: `${rolled} of ${total}` + (rolled < total ? (remainingCanFinish(group) ? ', and the rest can still all get a match' : ', but the rest can NOT all get a valid match') : ''),
+    },
+    { key: 'self', ok: count('self') === 0, label: 'Nobody has themselves', detail: count('self') ? `${count('self')} problem(s)` : 'OK' },
+    {
+      key: 'once',
+      ok: count('duplicate') === 0 && (rolled < total || notGiven === 0),
+      label: "Everyone is someone's Secret Santa exactly once",
+      detail: count('duplicate')
+        ? `${sharedRecipients} ${sharedRecipients === 1 ? 'person has' : 'people have'} more than one Santa (${count('duplicate')} Santas involved)`
+        : rolled < total
+          ? `So far no one has two Santas (${notGiven} still waiting for one)`
+          : 'Each code name appears once on each side',
+    },
+    group.excludeFamily
+      ? {
+          key: 'family',
+          ok: count('family') === 0,
+          label: '"Do not include family" followed',
+          detail:
+            (count('family') ? `${count('family')} match(es) inside a family` : 'No problems') +
+            (beforeRule ? ` · ${beforeRule} rolled before the rule was turned on (allowed, not checked)` : '') +
+            (withoutRecord ? ` · ${withoutRecord} rolled before this check existed (can't be checked)` : ''),
+        }
+      : { key: 'family', ok: null, label: '"Do not include family"', detail: 'Off for this group, so nothing to check' },
+    {
+      key: 'choice',
+      ok: choices.length ? count('choice') === 0 : null,
+      label: 'Personal "not my family" choices respected',
+      detail: choices.length ? `${choices.length - count('choice')} of ${choices.length}` : 'Nobody used it',
+    },
+  ];
+
+  // Table rows, sorted by code name so the order says nothing about who is who
+  const rows = group.members
+    .map((mem) => {
+      const r = a[mem.id];
+      return {
+        santa: code.get(mem.id),
+        giftFor: r ? code.get(r) || '❓ unknown' : null,
+        status: !r ? 'waiting' : problems.get(mem.id)?.[0] || 'ok',
+        problems: r ? problems.get(mem.id) || [] : [],
+      };
+    })
+    .sort((x, y) => x.santa.replace(/^\S+\s/, '').localeCompare(y.santa.replace(/^\S+\s/, '')));
+
+  return {
+    report: {
+      groupName: group.name,
+      checkedAt: new Date().toISOString(),
+      familyRuleOn: !!group.excludeFamily,
+      total,
+      rolled,
+      problemCount: problems.size,
+      withoutRecord, // matches made before rules were recorded (family rule can't be checked for them)
+      checks,
+      rows,
+    },
+    problemGivers: [...problems.keys()],
+  };
+}
+
+/**
  * Safety net: every name can be rolled only once, and nobody has themselves.
  * The draw logic already guarantees this; this check makes sure nothing is ever saved otherwise.
  */
@@ -455,14 +603,14 @@ app.post('/api/groups/:gid/members', requireOrganizer, (req, res) => {
     return res.status(400).json({ error: `${name} is already in the group` });
   }
   req.group.members.push(makeMember(name));
-  req.group.assignments = null; // group changed -> old draw no longer valid
+  clearAssignments(req.group); // group changed -> old draw no longer valid
   save();
   res.status(201).json(groupFor(req, req.group));
 });
 
 app.delete('/api/groups/:gid/members/:mid', requireOrganizer, (req, res) => {
   req.group.members = req.group.members.filter((m) => m !== req.member);
-  req.group.assignments = null;
+  clearAssignments(req.group);
   revokeMember(req.group.id, req.member.id);
   save();
   res.json(groupFor(req, req.group));
@@ -545,7 +693,62 @@ app.get('/api/rates', async (req, res) => {
 
 // Wishlist: picked from the product catalog. We store a snapshot of the
 // product so wishlists still show even if the catalog is unreachable later.
+const MAX_WISHLIST = 60;
+
+// A wishlist item the person typed in themselves (not from the catalog)
+function customItem(body, fallbackCurrency) {
+  const name = clean(body.name).replace(/\s+/g, ' ');
+  if (!name) throw new Error('Give your item a name.');
+  if (name.length > 100) throw new Error('Keep the item name under 100 characters.');
+
+  let link = clean(body.link);
+  if (link) {
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(link)) link = 'https://' + link; // "amazon.ae/…" -> https://
+    let url;
+    try {
+      url = new URL(link);
+    } catch {
+      throw new Error("That link doesn't look right. Paste the full web address.");
+    }
+    // Only normal web links: nothing like javascript: that could do harm when clicked
+    if (!['http:', 'https:'].includes(url.protocol) || link.length > 500) {
+      throw new Error('Links must be normal web addresses starting with http:// or https://');
+    }
+    link = url.toString();
+  }
+
+  let price = null;
+  if (body.price !== undefined && body.price !== null && body.price !== '') {
+    price = Number(String(body.price).replace(/,/g, ''));
+    if (!Number.isFinite(price) || price < 0 || price > 10_000_000) throw new Error('Enter the price as a number, like 45 or 19.99.');
+    price = Math.round(price * 100) / 100;
+  }
+  const currency = validCurrency(body.currency) ? body.currency : fallbackCurrency || 'USD';
+  return { id: newId(), productId: null, custom: true, name, link: link || null, price, currency, image: null, category: null, brand: null };
+}
+
 app.post('/api/groups/:gid/members/:mid/wishlist', requireMember, async (req, res) => {
+  if (req.member.wishlist.length >= MAX_WISHLIST) {
+    return res.status(400).json({ error: `Your wishlist is full (${MAX_WISHLIST} items). Remove something first.` });
+  }
+
+  // Typed in by hand
+  if (req.body.custom) {
+    let item;
+    try {
+      item = customItem(req.body.custom, req.group.currency);
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+    if (req.member.wishlist.some((w) => w.name.toLowerCase() === item.name.toLowerCase())) {
+      return res.status(400).json({ error: `${item.name} is already on your wishlist` });
+    }
+    req.member.wishlist.push(item);
+    save();
+    return res.status(201).json(withLivePrices(req.member.wishlist));
+  }
+
+  // From the catalog
   let product;
   try {
     product = await getProduct(req.body.productId);
@@ -598,7 +801,9 @@ app.post('/api/groups/:gid/draw', requireOrganizer, (req, res) => {
       g.excludeFamily = !!req.body.excludeFamily;
     }
     g.assignments ||= {};
+    const before = new Set(Object.keys(g.assignments));
     changeAssignments(g, () => drawRemaining(g));
+    recordRules(g, Object.keys(g.assignments).filter((id) => !before.has(id)), { by: 'draw' });
     save();
     res.json(groupFor(req, g));
   } catch (err) {
@@ -606,8 +811,41 @@ app.post('/api/groups/:gid/draw', requireOrganizer, (req, res) => {
   }
 });
 
+// ---------- organiser's draw check: needs the organiser login AND the password typed again ----------
+async function confirmOrganizerPassword(req, res) {
+  const key = `o:${req.group.id}`; // shares the organiser login's wrong-try lockout
+  const mins = lockedFor(key);
+  if (mins) {
+    res.status(429).json({ error: lockMessage(mins) });
+    return false;
+  }
+  const password = req.body?.password;
+  if (typeof password === 'string' && (await verifySecret(password, req.group.organizerHash))) return true;
+  const left = recordFailure(key);
+  res.status(401).json({ error: left ? `Wrong organiser password. ${left} ${left === 1 ? 'try' : 'tries'} left.` : lockMessage(5) });
+  return false;
+}
+
+app.post('/api/groups/:gid/check', requireOrganizer, async (req, res) => {
+  if (!(await confirmOrganizerPassword(req, res))) return;
+  res.json(checkDraw(req.group).report);
+});
+
+// Clear only the matches that have a real problem; those people roll again. Nobody is named.
+app.post('/api/groups/:gid/check/fix', requireOrganizer, async (req, res) => {
+  if (!(await confirmOrganizerPassword(req, res))) return;
+  const g = req.group;
+  const { problemGivers } = checkDraw(g);
+  for (const id of problemGivers) {
+    delete g.assignments[id];
+    if (g.assignmentMeta) delete g.assignmentMeta[id];
+  }
+  if (problemGivers.length) save();
+  res.json({ cleared: problemGivers.length, report: checkDraw(g).report });
+});
+
 app.delete('/api/groups/:gid/draw', requireOrganizer, (req, res) => {
-  req.group.assignments = null;
+  clearAssignments(req.group);
   save();
   res.json(groupFor(req, req.group));
 });
@@ -617,10 +855,12 @@ app.post('/api/groups/:gid/members/:mid/roll', requireMember, (req, res) => {
   const g = req.group;
   g.assignments ||= {};
   if (g.assignments[req.member.id]) {
-    return res.status(409).json({ error: "You've already rolled! Tap reveal to see who you got." });
+    return res.status(409).json({ error: "You've already rolled! Your Secret Santa is saved at the top of your page." });
   }
   try {
-    const r = changeAssignments(g, () => rollFor(g, req.member, req.body?.skipOwnFamily === true));
+    const skipOwnFamily = req.body?.skipOwnFamily === true;
+    const r = changeAssignments(g, () => rollFor(g, req.member, skipOwnFamily));
+    recordRules(g, [req.member.id], { by: 'roll', ownChoice: skipOwnFamily && !!req.member.family });
     save();
     res.json({ id: r.id, name: r.name, wishlist: withLivePrices(r.wishlist) });
   } catch (err) {

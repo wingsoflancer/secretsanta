@@ -5,6 +5,7 @@ import { useSession } from '../session.jsx';
 import FamilyModal from './FamilyModal.jsx';
 import NameSpinner from './NameSpinner.jsx';
 import SecretForm from './SecretForm.jsx';
+import DrawCheck from './DrawCheck.jsx';
 import { useGroupCurrency, useCurrency, CurrencySelect, currencyName, formatMoney, GIFT_BUDGET } from '../currency.jsx';
 
 export default function GroupPage({ gid }) {
@@ -452,6 +453,9 @@ export default function GroupPage({ gid }) {
           )}
         </div>
       </div>
+
+      {/* Organiser only: check the draw without seeing names (needs the password each time) */}
+      {org && <DrawCheck gid={gid} onGroupChanged={async () => setGroup(await api.get(`/groups/${gid}`))} />}
 
       <div className="danger-zone">
         <button className="btn btn-ghost" onClick={forgetGroup}>Forget this group on this device</button>

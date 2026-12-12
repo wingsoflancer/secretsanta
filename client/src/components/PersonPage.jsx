@@ -8,6 +8,81 @@ import ProductPicker from './ProductPicker.jsx';
 import { useCurrency, useGroupCurrency, formatMoney, GIFT_BUDGET } from '../currency.jsx';
 
 const isAmazon = (w) => String(w.productId || '').startsWith('amz-');
+const linkHost = (url) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return 'link';
+  }
+};
+
+/** Add a wishlist item by hand (something that isn't in the catalog). */
+function CustomItemForm({ onAdd, onCancel }) {
+  const { currency } = useCurrency(); // the group's currency, or the person's own
+  const [name, setName] = useState('');
+  const [link, setLink] = useState('');
+  const [price, setPrice] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!name.trim()) return setError('Give your item a name.');
+    if (price.trim() && !(Number(price.replace(/,/g, '')) >= 0)) return setError('Enter the price as a number, like 45 or 19.99.');
+    setBusy(true);
+    try {
+      await onAdd({ name, link, price: price.trim() || null, currency });
+      setName('');
+      setLink('');
+      setPrice('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="custom-item-form" onSubmit={submit}>
+      <h3>✍️ Add your own item</h3>
+      <label>
+        What would you like?
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          maxLength={100}
+          placeholder="e.g. Blue wool scarf, size M"
+          autoFocus
+        />
+      </label>
+      <label>
+        Link <span className="muted small">(optional)</span>
+        <input
+          type="url"
+          inputMode="url"
+          value={link}
+          onChange={(e) => setLink(e.target.value)}
+          placeholder="https://…"
+        />
+      </label>
+      <label>
+        Price in {currency} <span className="muted small">(optional)</span>
+        <input
+          inputMode="decimal"
+          value={price}
+          onChange={(e) => setPrice(e.target.value)}
+          placeholder="e.g. 45"
+        />
+      </label>
+      {error && <p className="error">{error}</p>}
+      <div className="row end">
+        <button type="button" className="btn btn-ghost" onClick={onCancel}>Cancel</button>
+        <button className="btn btn-green" type="submit" disabled={busy}>{busy ? 'Adding…' : 'Add to wishlist'}</button>
+      </div>
+    </form>
+  );
+}
 
 function Wishlist({ items, onRemove, emptyText }) {
   const { convert, display, original, currency } = useCurrency();
@@ -29,16 +104,27 @@ function Wishlist({ items, onRemove, emptyText }) {
               {w.image ? (
                 <img className="wish-img" src={w.image} alt="" loading="lazy" />
               ) : (
-                <span className="wish-emoji">{w.emoji || '🎁'}</span>
+                <span className="wish-emoji">{w.custom ? '✍️' : w.emoji || '🎁'}</span>
               )}
               <span className="wish-text">
                 {name}
-                {(w.brand || w.category) && (
-                  <small className="muted">{[w.brand, w.category].filter(Boolean).join(' · ')}</small>
+                {w.custom ? (
+                  <small className="muted">your own idea{w.link ? ` · ${linkHost(w.link)}` : ''}</small>
+                ) : (
+                  (w.brand || w.category) && (
+                    <small className="muted">{[w.brand, w.category].filter(Boolean).join(' · ')}</small>
+                  )
                 )}
                 {w.link && (
-                  <a href={w.link} target="_blank" rel="noopener noreferrer sponsored" className="wish-link">
-                    {isAmazon(w) ? (w.price == null ? 'See current price on Amazon.ae ↗' : 'View on Amazon.ae ↗') : 'View product ↗'}
+                  <a
+                    href={w.link}
+                    target="_blank"
+                    rel={isAmazon(w) ? 'noopener noreferrer sponsored' : 'noopener noreferrer nofollow'}
+                    className="wish-link"
+                  >
+                    {isAmazon(w)
+                      ? w.price == null ? 'See current price on Amazon.ae ↗' : 'View on Amazon.ae ↗'
+                      : w.custom ? 'Open link ↗' : 'View product ↗'}
                   </a>
                 )}
               </span>
@@ -81,6 +167,7 @@ export default function PersonPage({ gid, mid }) {
   const [me, setMe] = useState(null);
   const [error, setError] = useState('');
   const [showPicker, setShowPicker] = useState(false);
+  const [showCustom, setShowCustom] = useState(false);
   const [skipOwnFamily, setSkipOwnFamily] = useState(false);
   useGroupCurrency(group?.currency); // prices and budget in the group's currency, if the organiser set one
   const [recipient, setRecipient] = useState(null);
@@ -126,6 +213,12 @@ export default function PersonPage({ gid, mid }) {
     } catch (err) {
       setError(err.message);
     }
+  };
+
+  // Throws on error so the form can show the message next to the fields
+  const addCustom = async (custom) => {
+    const wishlist = await api.post(`/groups/${gid}/members/${mid}/wishlist`, { custom });
+    setMe({ ...me, wishlist });
   };
 
   const removeWish = async (w) => {
@@ -302,19 +395,39 @@ export default function PersonPage({ gid, mid }) {
         {/* My wishlist */}
         <div className="card">
           <h2>📜 My wishlist</h2>
-          <p className="muted">Pick the gifts you'd love this year so your Secret Santa knows what to get.</p>
+          <p className="muted">
+            Pick gifts from the catalog, or add your own ideas, so your Secret Santa knows what to get.
+          </p>
           <Wishlist
             items={me.wishlist}
             onRemove={removeWish}
-            emptyText="Your wishlist is empty. Choose some gifts below!"
+            emptyText="Your wishlist is empty. Choose some gifts or add your own below!"
           />
-          <button
-            type="button"
-            className="btn btn-green picker-toggle"
-            onClick={() => setShowPicker(!showPicker)}
-          >
-            {showPicker ? 'Done choosing ✓' : '🛍️ Choose gifts'}
-          </button>
+          <div className="row wish-actions">
+            <button
+              type="button"
+              className="btn btn-green picker-toggle"
+              onClick={() => {
+                setShowPicker(!showPicker);
+                setShowCustom(false);
+              }}
+            >
+              {showPicker ? 'Done choosing ✓' : '🛍️ Choose gifts'}
+            </button>
+            {!showCustom && (
+              <button
+                type="button"
+                className="btn btn-ghost picker-toggle"
+                onClick={() => {
+                  setShowCustom(true);
+                  setShowPicker(false);
+                }}
+              >
+                ✍️ Add your own item
+              </button>
+            )}
+          </div>
+          {showCustom && <CustomItemForm onAdd={addCustom} onCancel={() => setShowCustom(false)} />}
           {showPicker && (
             <ProductPicker
               chosenIds={new Set(me.wishlist.map((w) => w.productId).filter(Boolean))}
