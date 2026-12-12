@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { getDoc, putDoc } from './storage.js'; // loads saved data first (Postgres or local files)
 import { getProducts, getProduct, isLivePriced, withLivePrices } from './products.js';
 import { getRates } from './rates.js';
 import {
@@ -12,25 +13,18 @@ import {
 } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const DIST_DIR = path.join(__dirname, '..', 'dist');
 const PORT = process.env.PORT || 4646;
 
-// ---------- tiny JSON "database" ----------
-let db = { groups: [] };
-if (fs.existsSync(DATA_FILE)) {
-  try {
-    db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-  } catch {
-    console.warn('Could not read data.json, starting fresh.');
-  }
-}
+// ---------- data (kept in memory, saved via storage.js) ----------
+const db = getDoc('data') || { groups: [] };
+db.groups ||= [];
 // Migrate wishlist items saved before product IDs were prefixed by source
 for (const g of db.groups) for (const m of g.members) for (const w of m.wishlist) {
   if (w.productId && /^\d+$/.test(w.productId)) w.productId = `dj-${w.productId}`;
 }
 
-const save = () => fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2));
+const save = () => putDoc('data', db, { pretty: true });
 initAuth(db, save);
 
 // Every group needs a join code; give one to groups created before codes existed
@@ -199,6 +193,9 @@ const makeMember = (name) => ({ id: newId(), name, family: null, wishlist: [] })
 
 // ---------- app ----------
 const app = express();
+// Behind Render's (or another host's) proxy: trust it for the visitor's real IP address
+// (used by the wrong-PIN/code limits) and for HTTPS (so the login cookie gets "Secure").
+if (process.env.RENDER || process.env.TRUST_PROXY) app.set('trust proxy', 1);
 app.use(express.json());
 
 app.param('gid', (req, res, next, gid) => {

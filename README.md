@@ -27,6 +27,29 @@ npm start          # serves everything on http://localhost:4646
 
 Data is saved to `server/data.json`. You can change this with the `DATA_FILE` and `PORT` env vars.
 
+## Deploy on Render (free)
+Render's free web services lose their files on every restart (and sleep after ~15 minutes idle), so the
+live site stores its data in a free external **Postgres** database. Locally nothing changes: without
+`DATABASE_URL` the app keeps using `server/data.json`.
+
+1. **Create a free database** at [neon.tech](https://neon.tech): sign up → *Create project* → copy the
+   **connection string** (`postgresql://…?sslmode=require`). Neon's free tier doesn't expire
+   (Render's own free Postgres is deleted after 30 days).
+2. **Deploy:** in [Render](https://dashboard.render.com) choose **New → Blueprint**, connect GitHub and pick this
+   repository. Render reads `render.yaml` (free plan, Node 24, build + start commands) and asks for
+   `DATABASE_URL`: paste the Neon connection string. Or use
+   [this link](https://render.com/deploy?repo=https://github.com/wingsoflancer/secretsanta).
+3. When the deploy finishes, open the `https://…onrender.com` address Render shows. The first visit after the site
+   has been idle takes about a minute while the free server wakes up.
+4. *(Optional)* **Copy your local groups to the live site:** run `npm run db:import` and paste the same connection
+   string when asked. Logins aren't copied, so everyone logs in again. Add `-- --replace` to overwrite groups already there.
+
+Notes:
+- Every push to `main` redeploys automatically.
+- The app creates its own table (`app_state`) in the database on first start.
+- Amazon.ae keys (optional) go in the Render service's **Environment** settings, not in the repository.
+- On Render the app trusts Render's proxy, so login cookies are `Secure` over HTTPS and wrong-guess limits apply per visitor.
+
 ## Amazon.ae products (optional)
 The app can add real Amazon.ae products (AED prices, Amazon links) to the gift catalog using Amazon's
 **Creators API**, which replaced the retired Product Advertising API 5.0. It's off until you add credentials.

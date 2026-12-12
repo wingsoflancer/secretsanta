@@ -9,16 +9,11 @@
 //   Open Products Facts https://openproductsfacts.org  toys
 //   Open Food Facts     https://openfoodfacts.org      chocolates, sweets, biscuits
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { getDoc, putDoc } from './storage.js';
 import {
   amazonConfigured, fromAmazon, applyAmazonCacheRules, AMAZON_SOURCE, AMAZON_PRICE_TTL_MS,
 } from './amazon.js';
 
-const CACHE_FILE =
-  process.env.PRODUCT_CACHE_FILE ||
-  path.join(path.dirname(fileURLToPath(import.meta.url)), 'product-cache.json');
 const CACHE_MS = 6 * 60 * 60 * 1000; // refresh every 6 hours
 const TIMEOUT_MS = 45_000;
 const MAKEUP_PER_TYPE = 60;
@@ -676,20 +671,13 @@ function sourceProducts(name) {
 }
 let inflight = null;
 
+// Saved with the rest of the app's data (Postgres on Render, a local file otherwise)
 function loadDiskCache() {
-  try {
-    return JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')).sources || {};
-  } catch {
-    return {};
-  }
+  return getDoc('product-cache')?.sources || {};
 }
 
 function saveDiskCache() {
-  try {
-    fs.writeFileSync(CACHE_FILE, JSON.stringify({ sources }));
-  } catch (err) {
-    console.warn('Could not write product cache:', err.message);
-  }
+  putDoc('product-cache', { sources });
 }
 
 function rebuild() {
