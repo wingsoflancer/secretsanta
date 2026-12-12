@@ -470,7 +470,14 @@ app.delete('/api/groups/:gid/members/:mid', requireOrganizer, (req, res) => {
 
 app.get('/api/groups/:gid/members/:mid', requireMember, (req, res) => {
   const { id, name, family, wishlist } = req.member;
-  res.json({ id, name, family, wishlist: withLivePrices(wishlist) });
+  // Include who they're buying for (if they've rolled), so their page shows it straight away
+  const rid = (req.group.assignments || {})[id];
+  const r = rid && req.group.members.find((m) => m.id === rid);
+  res.json({
+    id, name, family,
+    wishlist: withLivePrices(wishlist),
+    recipient: r ? { id: r.id, name: r.name, wishlist: withLivePrices(r.wishlist) } : null,
+  });
 });
 
 // Families can change at any time, as long as everyone who hasn't rolled yet could still

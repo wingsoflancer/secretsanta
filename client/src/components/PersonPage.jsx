@@ -99,22 +99,19 @@ export default function PersonPage({ gid, mid }) {
       setRevealState('hidden');
       return;
     }
-    api.get(`/groups/${gid}/members/${mid}`).then(setMe).catch((e) => setError(e.message));
-  }, [gid, mid, loggedIn]);
-
-  // Once rolled, your recipient is saved: show it straight away every time you open the page
-  // (the spinning animation only plays at the moment you roll)
-  const alreadyRolled = !!group?.members.find((m) => m.id === mid)?.rolled;
-  useEffect(() => {
-    if (!loggedIn || !alreadyRolled || revealState !== 'hidden') return;
+    // Once rolled, the recipient comes with your page, so it shows straight away
+    // (the spinning animation only plays at the moment you roll)
     api
-      .get(`/groups/${gid}/members/${mid}/recipient`)
-      .then((r) => {
-        setRecipient(r);
-        setRevealState('shown');
+      .get(`/groups/${gid}/members/${mid}`)
+      .then((m) => {
+        setMe(m);
+        if (m.recipient) {
+          setRecipient(m.recipient);
+          setRevealState('shown');
+        }
       })
       .catch((e) => setError(e.message));
-  }, [gid, mid, loggedIn, alreadyRolled, revealState]);
+  }, [gid, mid, loggedIn]);
 
   const logOut = async () => {
     await session.logout(gid);
@@ -203,13 +200,14 @@ export default function PersonPage({ gid, mid }) {
   return (
     <>
       <div className="row between page-top">
-        <a href={`#/g/${gid}/who`} className="back">← Back to Who are you?</a>
+        <a href={`#/g/${gid}/who`} className="back">← Back</a>
         <button className="btn btn-ghost logout-btn" onClick={logOut}>🔒 Log out</button>
       </div>
-      <section className="hero">
-        <h1>Merry Christmas, {me.name}! 🎄</h1>
-        <p>{group.name} · only you can see this page</p>
-      </section>
+      {/* Small greeting so the recipient is the first thing you see, even on a phone */}
+      <p className="person-greeting">
+        <strong>Merry Christmas, {me.name}! 🎄</strong>
+        <span>{group.name} · only you can see this page</span>
+      </p>
 
       {error && <p className="error banner">{error}</p>}
 
