@@ -6,12 +6,19 @@ A festive Secret Santa app built with **Node (Express)** and **React (Vite)**.
 - **Make a group**: give it a name and add everyone's names.
 - **👪 Enter family**: put people into families.
 - **🎲 Roll your own name**: each person rolls for their own Secret Santa from their page. Nobody gets themselves, and every roll is checked so the people still to roll can always get a valid match (nobody gets stuck at the end). The group page shows who has rolled, never who they got.
-  - **Do not include family** toggle: nobody rolls someone from their own family. Locked once rolling starts.
+  - **Do not include family**: the organiser can turn it on for everyone at any time, even after people have rolled
+    (it then applies to everyone who hasn't rolled yet; anyone who already rolled keeps their match). It's only refused
+    if someone still to roll would be left with nobody outside their family.
+  - Members can also tick **"Don't give me anyone from my family"** on their own page, just for their own roll.
+  - Families can be edited at any time too, unless the change would leave someone still to roll stuck.
   - **Organiser draw**: the organiser can draw names for everyone, or just for the people who haven't rolled yet.
 - **🎅 Who are you?**: everyone taps their own gift tag to open their page.
 - **📜 Wishlist**: pick from ~3,000 real products pulled live from 14 free, key-less APIs, including a 🌈 Sensory Toys department (fidget, squishy & tactile, visual & light, calming, movement, sound): [DummyJSON](https://dummyjson.com), [Fake Store](https://fakestoreapi.com), [Makeup API](https://makeup-api.herokuapp.com), [Open Library](https://openlibrary.org), [Wikidata](https://www.wikidata.org), [Open Products Facts](https://openproductsfacts.org), [Open Food Facts](https://openfoodfacts.org), [Open Beauty Facts](https://openbeautyfacts.org), [iTunes](https://performance-partners.apple.com/search-api) albums & movies, [Steam](https://store.steampowered.com) & [CheapShark](https://www.cheapshark.com) games, [Scryfall](https://scryfall.com) collectible cards, and [Wikipedia](https://en.wikipedia.org) (sensory toys). Browse by department/category, search, or filter by price. Needs an internet connection; the catalog is cached for 6 hours in `server/product-cache.json`. Sources are configured in `server/products.js`.
 - **See your recipient**: reveal who you're buying for and view their wishlist.
-- **💱 Different currencies**: pick from 160 currencies in the header, with popular ones at the top (it guesses yours from your browser and remembers your choice). Prices, price filters and wishlist totals are converted using live rates: [Frankfurter](https://frankfurter.dev) (European Central Bank) for ~30 major currencies, filled in by [ExchangeRate-API](https://www.exchangerate-api.com) for the rest. If one source is down, the other still works. Rates are cached for 12 hours in `server/rates-cache.json`.
+- **💱 Group currency (set by the organiser)**: each group can have its own currency, chosen when it's created and
+  changeable on the group page. Everyone in that group sees prices, wishlist totals and the gift budget
+  ("under 100") in it, so the budget is the same for all. Groups without one use each viewer's own currency.
+- **💱 Different currencies**: outside groups (or in groups without a currency) pick from 160 currencies in the header, with popular ones at the top (it guesses yours from your browser and remembers your choice). Prices, price filters and wishlist totals are converted using live rates: [Frankfurter](https://frankfurter.dev) (European Central Bank) for ~30 major currencies, filled in by [ExchangeRate-API](https://www.exchangerate-api.com) for the rest. If one source is down, the other still works. Rates are cached for 12 hours in `server/rates-cache.json`.
 
 ## Run it
 ```bash
@@ -26,6 +33,34 @@ npm start          # serves everything on http://localhost:4646
 ```
 
 Data is saved to `server/data.json`. You can change this with the `DATA_FILE` and `PORT` env vars.
+
+## Deploy on Render (free)
+Render's free web services lose their files on every restart (and sleep after ~15 minutes idle), so the
+live site stores its data in a free external **Postgres** database. Locally nothing changes: without
+`DATABASE_URL` the app keeps using `server/data.json`.
+
+1. **Create a free database** at [neon.tech](https://neon.tech): sign up → *Create project* → copy the
+   **connection string** (`postgresql://…?sslmode=require`). Neon's free tier doesn't expire
+   (Render's own free Postgres is deleted after 30 days).
+2. **Deploy:** in [Render](https://dashboard.render.com) choose **New → Blueprint**, connect GitHub and pick this
+   repository. Render reads `render.yaml` (free plan, Node 24, build + start commands) and asks for
+   `DATABASE_URL`: paste the Neon connection string. Or use
+   [this link](https://render.com/deploy?repo=https://github.com/wingsoflancer/secretsanta).
+3. When the deploy finishes, open the `https://…onrender.com` address Render shows. The first visit after the site
+   has been idle takes about a minute while the free server wakes up.
+4. *(Optional)* **Copy your local groups to the live site:** run `npm run db:import`. It uses `DATABASE_URL` from
+   `.env.local` (written by `neon init`, see below) or asks you to paste the connection string. Logins aren't copied,
+   so everyone logs in again. Add `-- --replace` to overwrite groups already there.
+
+**Linked with the Neon CLI?** `neon init` saves the connection details in `.env.local` (git-ignored) and the project
+link in `.neon`. The app itself only reads `.env`, so local development keeps using `server/data.json` and never
+touches the live database.
+
+Notes:
+- Every push to `main` redeploys automatically.
+- The app creates its own table (`app_state`) in the database on first start.
+- Amazon.ae keys (optional) go in the Render service's **Environment** settings, not in the repository.
+- On Render the app trusts Render's proxy, so login cookies are `Secure` over HTTPS and wrong-guess limits apply per visitor.
 
 ## Amazon.ae products (optional)
 The app can add real Amazon.ae products (AED prices, Amazon links) to the gift catalog using Amazon's

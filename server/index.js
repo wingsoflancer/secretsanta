@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { getDoc, putDoc } from './storage.js'; // loads saved data first (Postgres or local files)
 import { getProducts, getProduct, isLivePriced, withLivePrices } from './products.js';
 import { getRates } from './rates.js';
 import {
@@ -12,25 +13,18 @@ import {
 } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const DIST_DIR = path.join(__dirname, '..', 'dist');
 const PORT = process.env.PORT || 4646;
 
-// ---------- tiny JSON "database" ----------
-let db = { groups: [] };
-if (fs.existsSync(DATA_FILE)) {
-  try {
-    db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-  } catch {
-    console.warn('Could not read data.json, starting fresh.');
-  }
-}
+// ---------- data (kept in memory, saved via storage.js) ----------
+const db = getDoc('data') || { groups: [] };
+db.groups ||= [];
 // Migrate wishlist items saved before product IDs were prefixed by source
 for (const g of db.groups) for (const m of g.members) for (const w of m.wishlist) {
   if (w.productId && /^\d+$/.test(w.productId)) w.productId = `dj-${w.productId}`;
 }
 
-const save = () => fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2));
+const save = () => putDoc('data', db, { pretty: true });
 initAuth(db, save);
 
 // Every group needs a join code; give one to groups created before codes existed
@@ -144,20 +138,64 @@ function drawRemaining(group) {
 /**
  * One person rolls their own recipient. Only picks a name that still lets
  * everyone else who hasn't rolled get a valid match, so nobody gets stuck.
+ * `skipOwnFamily`: the person asked not to get anyone from their own family
+ * (always the case when the organiser has turned the rule on for everyone).
  */
-function rollFor(group, member) {
+function rollFor(group, member, skipOwnFamily = false) {
   if (group.members.length < 2) throw new Error('You need at least 2 people in the group to roll.');
-  const valid = validPair(group.excludeFamily);
+  const groupRule = validPair(group.excludeFamily); // what everyone still to roll must be able to get
+  const mine = validPair(group.excludeFamily || skipOwnFamily); // what this person may get
   const { givers, receivers } = openSlots(group);
   const others = givers.filter((g) => g.id !== member.id);
-  for (const pick of shuffle(receivers.filter((r) => valid(member, r)))) {
-    if (canMatch(others, receivers.filter((r) => r.id !== pick.id), valid)) {
+  for (const pick of shuffle(receivers.filter((r) => mine(member, r)))) {
+    if (canMatch(others, receivers.filter((r) => r.id !== pick.id), groupRule)) {
       group.assignments[member.id] = pick.id;
       return pick;
     }
   }
+  if (skipOwnFamily && !group.excludeFamily) {
+    throw new Error(
+      "Nobody outside your family can be given to you right now without leaving someone stuck. Untick \"Don't give me anyone from my family\" to roll."
+    );
+  }
   throw new Error(IMPOSSIBLE);
 }
+
+/**
+ * Safety net: every name can be rolled only once, and nobody has themselves.
+ * The draw logic already guarantees this; this check makes sure nothing is ever saved otherwise.
+ */
+function assignmentsAreValid(group) {
+  const a = group.assignments || {};
+  const ids = new Set(group.members.map((m) => m.id));
+  const receivers = Object.values(a);
+  return (
+    new Set(receivers).size === receivers.length &&
+    Object.entries(a).every(([giver, receiver]) => giver !== receiver && ids.has(giver) && ids.has(receiver))
+  );
+}
+
+/** Run a change to the assignments; undo it if the result isn't valid. */
+function changeAssignments(group, change) {
+  const before = { ...(group.assignments || {}) };
+  const result = change();
+  if (!assignmentsAreValid(group)) {
+    group.assignments = before;
+    throw new Error('Something went wrong with the draw, so nothing was saved. Please try again.');
+  }
+  return result;
+}
+
+/**
+ * Could everyone who hasn't rolled yet still get a valid match under the group's rules?
+ * Before anyone has rolled this is always "yes": the organiser may still be setting things
+ * up, and the draw itself explains any problem when it happens.
+ */
+const remainingCanFinish = (group) => {
+  if (!Object.keys(group.assignments || {}).length) return true;
+  const { givers, receivers } = openSlots(group);
+  return canMatch(givers, receivers, validPair(group.excludeFamily));
+};
 
 // What everyone may see about a group (who has rolled, but never who they got!)
 const publicGroup = (g) => {
@@ -179,8 +217,11 @@ const publicGroup = (g) => {
     })),
     hasOrganizer: !!g.organizerHash,
     hasGroupPin: !!g.groupPinHash,
+    currency: g.currency || null, // chosen by the organiser; null = each viewer's own choice
   };
 };
+
+const validCurrency = (c) => typeof c === 'string' && /^[A-Z]{3}$/.test(c);
 
 // The group as this browser may see it: organisers also get the join code to share
 const groupFor = (req, g, organizer = getSession(req)?.organizerOf.includes(g.id)) => ({
@@ -199,6 +240,9 @@ const makeMember = (name) => ({ id: newId(), name, family: null, wishlist: [] })
 
 // ---------- app ----------
 const app = express();
+// Behind Render's (or another host's) proxy: trust it for the visitor's real IP address
+// (used by the wrong-PIN/code limits) and for HTTPS (so the login cookie gets "Secure").
+if (process.env.RENDER || process.env.TRUST_PROXY) app.set('trust proxy', 1);
 app.use(express.json());
 
 app.param('gid', (req, res, next, gid) => {
@@ -239,6 +283,7 @@ app.post('/api/groups', async (req, res) => {
     organizerHash: await hashSecret(req.body.organizerPassword),
     groupPinHash: await hashSecret(req.body.groupPin),
     joinCode: newJoinCode(codeTaken),
+    currency: validCurrency(req.body.currency) ? req.body.currency : null,
   };
   db.groups.push(group);
   joinGroup(req, res, group.id);
@@ -288,6 +333,15 @@ app.post('/api/join', async (req, res) => {
   // their own group's details between guesses to reset the counter. Misses expire after 15 minutes.
   joinGroup(req, res, group.id);
   res.json({ id: group.id, name: group.name });
+});
+
+// Organiser: set the group's currency (prices, totals and the gift budget use it for everyone)
+app.put('/api/groups/:gid/currency', requireOrganizer, (req, res) => {
+  const c = req.body.currency;
+  if (c !== null && !validCurrency(c)) return res.status(400).json({ error: 'Pick a currency from the list.' });
+  req.group.currency = c;
+  save();
+  res.json(groupFor(req, req.group));
 });
 
 // Organiser: set or change the group PIN (people already in stay in)
@@ -419,28 +473,41 @@ app.get('/api/groups/:gid/members/:mid', requireMember, (req, res) => {
   res.json({ id, name, family, wishlist: withLivePrices(wishlist) });
 });
 
-// Families can't change mid-draw when they affect who can get whom
-const FAMILIES_LOCKED =
-  'Families are locked because people have started rolling with "Do not include family" on. Reset the draw to change them.';
-const familiesLocked = (g) => g.excludeFamily && Object.keys(g.assignments || {}).length > 0;
+// Families can change at any time, as long as everyone who hasn't rolled yet could still
+// get a valid match (people who already rolled keep their match).
+const FAMILY_CHANGE_IMPOSSIBLE =
+  "That change would leave people who haven't rolled yet with nobody outside their family to get. " +
+  'Turn off "Do not include family" or reset the draw first.';
+
+function changeFamilies(group, apply) {
+  const before = group.members.map((m) => m.family);
+  apply();
+  if (group.excludeFamily && !remainingCanFinish(group)) {
+    group.members.forEach((m, i) => (m.family = before[i])); // undo
+    return false;
+  }
+  return true;
+}
 
 // Families: set a family name on a set of members
 app.post('/api/groups/:gid/families', requireOrganizer, (req, res) => {
-  if (familiesLocked(req.group)) return res.status(400).json({ error: FAMILIES_LOCKED });
   const family = clean(req.body.name);
   if (!family) return res.status(400).json({ error: 'Enter a family name' });
   const ids = new Set(req.body.memberIds || []);
-  for (const m of req.group.members) {
-    if (ids.has(m.id)) m.family = family;
-    else if (m.family && m.family.toLowerCase() === family.toLowerCase()) m.family = null;
-  }
+  const ok = changeFamilies(req.group, () => {
+    for (const m of req.group.members) {
+      if (ids.has(m.id)) m.family = family;
+      else if (m.family && m.family.toLowerCase() === family.toLowerCase()) m.family = null;
+    }
+  });
+  if (!ok) return res.status(400).json({ error: FAMILY_CHANGE_IMPOSSIBLE });
   save();
   res.json(groupFor(req, req.group));
 });
 
 app.delete('/api/groups/:gid/families/:family', requireOrganizer, (req, res) => {
-  if (familiesLocked(req.group)) return res.status(400).json({ error: FAMILIES_LOCKED });
   const family = req.params.family.toLowerCase();
+  // Removing a family only ever makes matching easier
   for (const m of req.group.members) {
     if (m.family && m.family.toLowerCase() === family) m.family = null;
   }
@@ -498,15 +565,22 @@ app.delete('/api/groups/:gid/members/:mid/wishlist/:wid', requireMember, (req, r
   res.json(withLivePrices(req.member.wishlist));
 });
 
-// Draw settings: "Do not include family" is fixed once anyone has rolled
+// Draw settings: "Do not include family" can be changed at any time. Turned on midway, it
+// applies to everyone who hasn't rolled yet; people who already rolled keep their match.
 app.put('/api/groups/:gid/settings', requireOrganizer, (req, res) => {
-  const started = Object.keys(req.group.assignments || {}).length > 0;
-  if (started) {
-    return res.status(400).json({ error: 'The rules are locked once people start rolling. Reset the draw to change them.' });
+  const g = req.group;
+  const was = !!g.excludeFamily;
+  g.excludeFamily = !!req.body.excludeFamily;
+  if (g.excludeFamily && !was && !remainingCanFinish(g)) {
+    g.excludeFamily = was;
+    return res.status(400).json({
+      error:
+        "Can't turn this on now: some people who haven't rolled yet would have nobody outside their family left. " +
+        'Reset the draw first if you want everyone to follow this rule.',
+    });
   }
-  req.group.excludeFamily = !!req.body.excludeFamily;
   save();
-  res.json(groupFor(req, req.group));
+  res.json(groupFor(req, g));
 });
 
 // Organiser draws names for everyone who hasn't rolled yet (keeps existing rolls)
@@ -517,7 +591,7 @@ app.post('/api/groups/:gid/draw', requireOrganizer, (req, res) => {
       g.excludeFamily = !!req.body.excludeFamily;
     }
     g.assignments ||= {};
-    drawRemaining(g);
+    changeAssignments(g, () => drawRemaining(g));
     save();
     res.json(groupFor(req, g));
   } catch (err) {
@@ -539,7 +613,7 @@ app.post('/api/groups/:gid/members/:mid/roll', requireMember, (req, res) => {
     return res.status(409).json({ error: "You've already rolled! Tap reveal to see who you got." });
   }
   try {
-    const r = rollFor(g, req.member);
+    const r = changeAssignments(g, () => rollFor(g, req.member, req.body?.skipOwnFamily === true));
     save();
     res.json({ id: r.id, name: r.name, wishlist: withLivePrices(r.wishlist) });
   } catch (err) {

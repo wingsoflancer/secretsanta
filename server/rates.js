@@ -3,15 +3,10 @@
 //   Frankfurter (European Central Bank rates)  https://frankfurter.dev           ~30 major currencies
 //   ExchangeRate-API open access endpoint      https://www.exchangerate-api.com  ~160 currencies
 // ECB rates win where both have a currency; ExchangeRate-API fills in the rest.
-// Cached in memory and on disk; stale rates are served if both sources are down.
+// Cached in memory and saved (Postgres or local file); stale rates are served if both sources are down.
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { getDoc, putDoc } from './storage.js';
 
-const CACHE_FILE =
-  process.env.RATES_CACHE_FILE ||
-  path.join(path.dirname(fileURLToPath(import.meta.url)), 'rates-cache.json');
 const CACHE_MS = 12 * 60 * 60 * 1000;
 const PARTIAL_CACHE_MS = 60 * 60 * 1000; // if one source failed, try again sooner
 const RETRY_FAILED_MS = 10 * 60 * 1000;
@@ -47,17 +42,9 @@ const SOURCES = [
   },
 ];
 
-let cache = loadDisk(); // { fetchedAt, date, source, sourceUrl, rates }
+let cache = getDoc('rates-cache') || null; // { fetchedAt, date, sources, rates }
 let lastAttempt = 0;
 let inflight = null;
-
-function loadDisk() {
-  try {
-    return JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
-  } catch {
-    return null;
-  }
-}
 
 async function refresh() {
   lastAttempt = Date.now();
@@ -90,11 +77,7 @@ async function refresh() {
     sources: used.map(({ name, url, date }) => ({ name, url, date })),
     rates,
   };
-  try {
-    fs.writeFileSync(CACHE_FILE, JSON.stringify(cache));
-  } catch (err) {
-    console.warn('Could not write rates cache:', err.message);
-  }
+  putDoc('rates-cache', cache);
   console.log(`💱 Exchange rates: ${Object.keys(rates).length} currencies from ${used.map((s) => s.name).join(' + ')}`);
 }
 

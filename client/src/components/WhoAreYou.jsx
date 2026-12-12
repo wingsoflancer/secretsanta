@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { go } from '../router.js';
 import { useSession } from '../session.jsx';
 import SecretForm from './SecretForm.jsx';
+import { useGroupCurrency } from '../currency.jsx';
 
 const COLORS = ['red', 'green', 'gold'];
 
@@ -11,6 +12,7 @@ export default function WhoAreYou({ gid }) {
   const [group, setGroup] = useState(null);
   const [error, setError] = useState('');
   const [picked, setPicked] = useState(null); // member waiting for their PIN
+  useGroupCurrency(group?.currency);
 
   useEffect(() => {
     api.get(`/groups/${gid}`).then(setGroup).catch((e) => setError(e.message));

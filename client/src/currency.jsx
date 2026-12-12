@@ -71,7 +71,11 @@ export function niceNumber(x) {
 const CurrencyContext = createContext(null);
 
 export function CurrencyProvider({ children }) {
-  const [currency, setCurrencyState] = useState(() => localStorage.getItem(STORAGE_KEY) || guessCurrency());
+  // The viewer's own choice (header menu), used outside groups and in groups without a currency
+  const [personalCurrency, setCurrencyState] = useState(() => localStorage.getItem(STORAGE_KEY) || guessCurrency());
+  // Inside a group whose organiser picked a currency, that one is used for everyone
+  const [groupCurrency, setGroupCurrency] = useState(null);
+  const currency = groupCurrency || personalCurrency;
   const [info, setInfo] = useState({ rates: { USD: 1 }, date: null, sources: [], loaded: false });
 
   useEffect(() => {
@@ -114,8 +118,11 @@ export function CurrencyProvider({ children }) {
     };
 
     return {
-      currency,
+      currency, // what prices are shown in right now
+      personalCurrency,
+      groupCurrency, // set while viewing a group that has its own currency
       setCurrency,
+      setGroupCurrency,
       currencies: Object.keys(rates),
       ratesLoaded: info.loaded,
       ratesDate: info.date,
@@ -124,20 +131,28 @@ export function CurrencyProvider({ children }) {
       display,
       original,
     };
-  }, [currency, info]);
+  }, [currency, personalCurrency, groupCurrency, info]);
 
   return <CurrencyContext.Provider value={value}>{children}</CurrencyContext.Provider>;
 }
 
 export const useCurrency = () => useContext(CurrencyContext);
 
-/** Header dropdown for choosing a currency */
-export function CurrencyPicker() {
-  const { currency, setCurrency, currencies, ratesDate, ratesSources } = useCurrency();
-  // Until rates load, still offer the saved/guessed currency
-  const all = currencies.includes(currency) ? currencies : [...currencies, currency];
+/** Group pages call this so the group's currency (if the organiser set one) applies while they're open. */
+export function useGroupCurrency(code) {
+  const { setGroupCurrency } = useCurrency();
+  useEffect(() => {
+    setGroupCurrency(code || null);
+    return () => setGroupCurrency(null);
+  }, [code, setGroupCurrency]);
+}
+
+/** A currency dropdown (popular ones first, then A–Z). */
+export function CurrencySelect({ value, onChange, includeNone = false, ...rest }) {
+  const { currencies } = useCurrency();
+  const all = value && !currencies.includes(value) ? [...currencies, value] : currencies;
   const popular = POPULAR.filter((c) => all.includes(c));
-  const rest = all
+  const others = all
     .filter((c) => !popular.includes(c))
     .sort((a, b) => currencyName(a).localeCompare(currencyName(b)));
   const option = (c) => (
@@ -145,23 +160,42 @@ export function CurrencyPicker() {
       {c} – {currencyName(c)}
     </option>
   );
+  return (
+    <select value={value || ''} onChange={(e) => onChange(e.target.value || null)} {...rest}>
+      {includeNone && <option value="">Each person's own choice</option>}
+      {others.length > 0 ? (
+        <>
+          <optgroup label="Popular">{popular.map(option)}</optgroup>
+          <optgroup label="All currencies (A–Z)">{others.map(option)}</optgroup>
+        </>
+      ) : (
+        all.map(option)
+      )}
+    </select>
+  );
+}
+
+/** Header dropdown for choosing a currency */
+export function CurrencyPicker() {
+  const { personalCurrency, groupCurrency, setCurrency, currencies, ratesDate, ratesSources } = useCurrency();
+
+  // Inside a group with its own currency: show it, locked
+  if (groupCurrency) {
+    return (
+      <span className="currency-picker locked" title="The organiser chose this group's currency, so everyone sees the same prices and budget.">
+        <span aria-hidden="true">💱</span> {groupCurrency} · set by organiser
+      </span>
+    );
+  }
+
   const title = ratesSources.length
-    ? `${all.length} currencies · rates from ${ratesSources.map((s) => s.name).join(' + ')}, ${ratesDate}`
+    ? `${currencies.length} currencies · rates from ${ratesSources.map((s) => s.name).join(' + ')}, ${ratesDate}`
     : undefined;
   return (
     <label className="currency-picker" title={title}>
       <span aria-hidden="true">💱</span>
       <span className="sr-only">Currency</span>
-      <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
-        {rest.length > 0 ? (
-          <>
-            <optgroup label="Popular">{popular.map(option)}</optgroup>
-            <optgroup label={`All currencies (A–Z)`}>{rest.map(option)}</optgroup>
-          </>
-        ) : (
-          all.map(option)
-        )}
-      </select>
+      <CurrencySelect value={personalCurrency} onChange={(c) => c && setCurrency(c)} />
     </label>
   );
 }

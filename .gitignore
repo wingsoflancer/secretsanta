@@ -4,3 +4,6 @@ server/data.json
 server/product-cache.json
 server/rates-cache.json
 .env
+.neon
+.env.local
+.env.*.local

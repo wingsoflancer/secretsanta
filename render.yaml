@@ -1,0 +1,19 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# Deploy: Render dashboard -> New -> Blueprint -> pick this repository.
+# You'll be asked for DATABASE_URL: paste your (free) Neon Postgres connection string.
+services:
+  - type: web
+    name: secret-santa
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/session
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      # Where groups, wishlists and logins are stored. Free servers lose their files on every
+      # restart, so this must be an external Postgres database (e.g. Neon's free tier).
+      - key: DATABASE_URL
+        sync: false

@@ -5,12 +5,15 @@ import { useSession } from '../session.jsx';
 import FamilyModal from './FamilyModal.jsx';
 import NameSpinner from './NameSpinner.jsx';
 import SecretForm from './SecretForm.jsx';
+import { useGroupCurrency, useCurrency, CurrencySelect, currencyName, formatMoney, GIFT_BUDGET } from '../currency.jsx';
 
 export default function GroupPage({ gid }) {
   const session = useSession();
   const org = session.isOrganizer(gid);
   const [showOrgLogin, setShowOrgLogin] = useState(false);
   const [group, setGroup] = useState(null);
+  useGroupCurrency(group?.currency);
+  const { personalCurrency } = useCurrency();
   const [error, setError] = useState('');
   const [newName, setNewName] = useState('');
   const [showFamily, setShowFamily] = useState(false);
@@ -135,7 +138,6 @@ export default function GroupPage({ gid }) {
   const shareLink = () =>
     navigator.share({ title: `Secret Santa: ${group.name}`, text: inviteMessage }).catch(() => {});
   const total = group.members.length;
-  const familiesLocked = group.excludeFamily && group.started;
 
   return (
     <>
@@ -275,8 +277,7 @@ export default function GroupPage({ gid }) {
               <button
                 className="btn btn-green"
                 onClick={() => setShowFamily(true)}
-                disabled={group.members.length === 0 || familiesLocked}
-                title={familiesLocked ? 'Families are locked while people are rolling. Reset the draw to change them.' : undefined}
+                disabled={group.members.length === 0}
               >
                 👪 Enter family
               </button>
@@ -325,7 +326,7 @@ export default function GroupPage({ gid }) {
                     <span>
                       <strong>{f.name}:</strong> {f.members.join(', ')}
                     </span>
-                    {org && !familiesLocked && (
+                    {org && (
                       <button
                         className="icon-btn"
                         aria-label={`Remove family ${f.name}`}
@@ -356,29 +357,57 @@ export default function GroupPage({ gid }) {
             </div>
           )}
 
-          <label className={`toggle ${group.started || !org ? 'locked' : ''}`}>
+          <label className={`toggle ${!org ? 'locked' : ''}`}>
             <input
               type="checkbox"
               checked={group.excludeFamily}
-              disabled={group.started || !org}
+              disabled={!org}
               onChange={(e) => setExcludeFamily(e.target.checked)}
             />
             <span className="toggle-track"><span className="toggle-thumb" /></span>
             <span>
-              <strong>Do not include family {group.started && '🔒'}</strong>
+              <strong>Do not include family {group.excludeFamily ? '(on for everyone)' : ''}</strong>
               <br />
               <small className="muted">
-                {group.started
-                  ? 'Locked once people start rolling. Reset to change it.'
-                  : !org
-                    ? 'Set by the organiser.'
-                    : "People won't roll someone from their own family"}
+                {!org
+                  ? group.excludeFamily
+                    ? 'Turned on by the organiser: nobody rolls someone from their own family.'
+                    : 'Off for the group, but anyone can tick "Don\'t give me anyone from my family" on their own page when they roll.'
+                  : group.started
+                    ? "You can change this any time. It applies to people who haven't rolled yet; anyone who already rolled keeps their match."
+                    : "People won't roll someone from their own family. Members can also choose this just for themselves."}
               </small>
             </span>
           </label>
           {org && group.excludeFamily && families.length === 0 && (
             <p className="hint">Tip: use "Enter family" to set up families first.</p>
           )}
+
+          {/* Group currency: prices, totals and the gift budget for everyone */}
+          <div className="currency-setting">
+            <strong>💱 Currency &amp; gift budget</strong>
+            {org ? (
+              <>
+                <CurrencySelect
+                  includeNone
+                  value={group.currency}
+                  onChange={(c) => run(() => api.put(`/groups/${gid}/currency`, { currency: c }))}
+                  aria-label="Group currency"
+                />
+                <small className="muted">
+                  {group.currency
+                    ? `Everyone sees prices in ${currencyName(group.currency)}, and gifts must be under ${formatMoney(GIFT_BUDGET, group.currency, { whole: true })}.`
+                    : 'Right now each person sees prices in their own currency, with a budget of 100 of it. Pick a currency so everyone has the same budget.'}
+                </small>
+              </>
+            ) : (
+              <small className="muted">
+                {group.currency
+                  ? `The organiser set the group currency to ${currencyName(group.currency)}: gifts are under ${formatMoney(GIFT_BUDGET, group.currency, { whole: true })}.`
+                  : `Prices show in your own currency (${personalCurrency}), with gifts under ${formatMoney(GIFT_BUDGET, personalCurrency, { whole: true })}.`}
+              </small>
+            )}
+          </div>
 
           {drawing && (
             <NameSpinner

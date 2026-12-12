@@ -4,12 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n server,client -c red,green \"node --env-file-if-exists=.env --watch-path=server/index.js --watch-path=server/products.js --watch-path=server/rates.js --watch-path=server/amazon.js --watch-path=server/auth.js server/index.js\" \"vite\"",
+    "dev": "concurrently -k -n server,client -c red,green \"node --env-file-if-exists=.env --watch-path=server/index.js --watch-path=server/products.js --watch-path=server/rates.js --watch-path=server/amazon.js --watch-path=server/auth.js --watch-path=server/storage.js server/index.js\" \"vite\"",
     "build": "vite build",
-    "start": "node --env-file-if-exists=.env server/index.js"
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "db:import": "node --env-file-if-exists=.env.local server/import-data.js"
   },
   "dependencies": {
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^6.3.0",
@@ -17,5 +19,8 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "vite": "^8.4.1"
+  },
+  "engines": {
+    "node": ">=22.9"
   }
 }
